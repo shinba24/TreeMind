@@ -6,7 +6,7 @@ import {
   StyleSheet, SafeAreaView, StatusBar,
   Alert, PanResponder, Platform, Dimensions, Modal, ScrollView,
 } from 'react-native';
-import Svg, { Path, G } from 'react-native-svg';
+import Svg, { Path, G, Defs, Filter, FeDropShadow } from 'react-native-svg';
 import { useFocusEffect } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RouteProp } from '@react-navigation/native';
@@ -16,6 +16,8 @@ import {
   deleteNodeRecursive, equalizeSiblings, initWeights, findCenterPin,
 } from '../storage/treeStorage';
 import PromptModal from '../components/PromptModal';
+import { useTheme } from '../context/ThemeContext';
+import { getNodeTypeColors, TYPE_LABEL } from '../theme';
 
 type Props = {
   navigation: NativeStackNavigationProp<RootStackParamList, 'TreeView'>;
@@ -23,12 +25,12 @@ type Props = {
 };
 
 // ── レイアウト定数 ──────────────────────────────────────
-const NODE_W  = 150;
-const NODE_H  = 70;
-const H_GAP   = 80;
-const V_GAP   = 18;
-const PAD     = 44;
-const SCALE_MIN = 0.12;
+const NODE_W    = 160;
+const NODE_H    = 72;
+const H_GAP     = 90;
+const V_GAP     = 20;
+const PAD       = 50;
+const SCALE_MIN = 0.1;
 const SCALE_MAX = 4.0;
 
 interface Pos { x: number; y: number; }
@@ -41,13 +43,10 @@ function buildLayout(nodes: Record<string, TreeNode>, rootId: string): Map<strin
   const pos = new Map<string, Pos>();
   let leaf = 0;
   function place(id: string, depth: number) {
-    const n = nodes[id];
-    if (!n) return;
+    const n = nodes[id]; if (!n) return;
     const x = PAD + depth * (NODE_W + H_GAP);
     const kids = [...n.childIds].sort((a, b) => (nodes[b]?.weight ?? 0) - (nodes[a]?.weight ?? 0));
-    if (!kids.length) {
-      pos.set(id, { x, y: PAD + leaf * (NODE_H + V_GAP) }); leaf++; return;
-    }
+    if (!kids.length) { pos.set(id, { x, y: PAD + leaf * (NODE_H + V_GAP) }); leaf++; return; }
     kids.forEach(c => place(c, depth + 1));
     const f = pos.get(kids[0]); const l = pos.get(kids[kids.length - 1]);
     if (f && l) pos.set(id, { x, y: (f.y + l.y) / 2 });
@@ -70,30 +69,14 @@ function getPathNodeIds(nodes: Record<string, TreeNode>, cpId: string | null): S
   return path;
 }
 
-// ── カラー補間 ──────────────────────────────────────────
-function lerpHex(a: string, b: string, t: number): string {
-  const p = (s: string, o: number) => parseInt(s.slice(o, o + 2), 16);
-  return `rgb(${Math.round(p(a,1)+(p(b,1)-p(a,1))*t)},${Math.round(p(a,3)+(p(b,3)-p(a,3))*t)},${Math.round(p(a,5)+(p(b,5)-p(a,5))*t)})`;
+function nodeVisualScale(w: number): number {
+  return 0.80 + clamp((w ?? 0) / 100, 0, 1) * 0.40;
 }
 
-const THEME: Record<NodeType, { bg0:string; bg1:string; bdr0:string; bdr1:string; badge:string; badgeTx:string }> = {
-  variable: { bg0:'#FFFDF5', bg1:'#FDE68A', bdr0:'#FDE68A', bdr1:'#D97706', badge:'#FEF3C7', badgeTx:'#92400E' },
-  constant: { bg0:'#F8FBFF', bg1:'#BFDBFE', bdr0:'#BFDBFE', bdr1:'#2563EB', badge:'#DBEAFE', badgeTx:'#1D4ED8' },
-  unset:    { bg0:'#FAFAFA', bg1:'#E5E7EB', bdr0:'#E5E7EB', bdr1:'#6B7280', badge:'#E4E4E7', badgeTx:'#52525B' },
-};
-
-function nodeColors(nt: NodeType, w: number) {
-  const t = clamp((w ?? 0) / 100, 0, 1); const th = THEME[nt];
-  return { bg: lerpHex(th.bg0, th.bg1, t), border: lerpHex(th.bdr0, th.bdr1, t), badge: th.badge, badgeTx: th.badgeTx };
-}
-
-const TYPE_LABEL: Record<NodeType, string> = { variable:'変数', constant:'定数', unset:'未分類' };
-
-function nodeVisualScale(w: number): number { return 0.78 + clamp((w ?? 0) / 100, 0, 1) * 0.44; }
-
-// ── アクションシート項目 ────────────────────────────────
+// ── アクションシート型 ──────────────────────────────────
 interface SheetAction {
   label: string;
+  icon?: string;
   isDestructive?: boolean;
   onPress: () => void;
 }
@@ -101,24 +84,24 @@ interface SheetAction {
 // ══════════════════════════════════════════════════════
 const TreeViewScreen: React.FC<Props> = ({ navigation, route }) => {
   const { treeId } = route.params;
+  const { theme, isDark, toggle } = useTheme();
+
   const [tree, setTree] = useState<Tree | null>(null);
-  const [tf, setTf] = useState<Tf>({ scale: 0.7, x: 20, y: 20 });
+  const [tf, setTf]     = useState<Tf>({ scale: 0.7, x: 20, y: 20 });
   const tfRef = useRef(tf);
   useEffect(() => { tfRef.current = tf; }, [tf]);
 
   const containerRef = useRef<View>(null);
-  const hasInited = useRef(false);
+  const hasInited    = useRef(false);
 
-  // ── モーダル状態 ──────────────────────────────────────
-  // アクションシート（ノードタップメニュー）
-  const [sheetTitle, setSheetTitle] = useState('');
+  // モーダル状態
+  const [sheetTitle, setSheetTitle]   = useState('');
   const [sheetActions, setSheetActions] = useState<SheetAction[] | null>(null);
-  // プロンプト（テキスト入力）
   interface PromptCfg { title: string; message?: string; defaultValue?: string; onConfirm: (v: string) => void; }
   const [promptCfg, setPromptCfg] = useState<PromptCfg | null>(null);
 
-  const openPrompt = useCallback((cfg: PromptCfg) => setPromptCfg(cfg), []);
-  const closeSheet = useCallback(() => setSheetActions(null), []);
+  const openPrompt  = useCallback((cfg: PromptCfg) => setPromptCfg(cfg), []);
+  const closeSheet  = useCallback(() => setSheetActions(null), []);
 
   useFocusEffect(
     useCallback(() => {
@@ -136,7 +119,7 @@ const TreeViewScreen: React.FC<Props> = ({ navigation, route }) => {
     const { w, h } = treeSize(positions);
     const conns: { from: string; to: string }[] = [];
     Object.values(tree.nodes).forEach(n => n.childIds.forEach(c => conns.push({ from: n.id, to: c })));
-    const cpId = findCenterPin(tree.nodes, tree.rootId);
+    const cpId    = findCenterPin(tree.nodes, tree.rootId);
     const pathIds = getPathNodeIds(tree.nodes, cpId);
     return { positions, w, h, conns, cpId, pathIds };
   }, [tree]);
@@ -145,8 +128,8 @@ const TreeViewScreen: React.FC<Props> = ({ navigation, route }) => {
     if (!derived || hasInited.current) return;
     hasInited.current = true;
     const { width: sw, height: sh } = Dimensions.get('window');
-    const s = clamp(Math.min((sw - 40) / derived.w, (sh - 160) / derived.h), SCALE_MIN, 1.0);
-    setTf({ scale: s, x: Math.max(16, (sw - derived.w * s) / 2), y: 20 });
+    const s = clamp(Math.min((sw - 40) / derived.w, (sh - 180) / derived.h), SCALE_MIN, 1.0);
+    setTf({ scale: s, x: Math.max(16, (sw - derived.w * s) / 2), y: 24 });
   }, [derived]);
 
   // ── Web: ホイールズーム + ドラッグ ──────────────────
@@ -170,7 +153,7 @@ const TreeViewScreen: React.FC<Props> = ({ navigation, route }) => {
       dragging = true; lx = e.clientX; ly = e.clientY;
     };
     const onMove = (e: MouseEvent) => { if (!dragging) return; setTf(p => ({ ...p, x: p.x + e.clientX - lx, y: p.y + e.clientY - ly })); lx = e.clientX; ly = e.clientY; };
-    const onUp = () => { dragging = false; };
+    const onUp   = () => { dragging = false; };
     window.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('mousedown', onDown);
     window.addEventListener('mousemove', onMove);
@@ -184,9 +167,9 @@ const TreeViewScreen: React.FC<Props> = ({ navigation, route }) => {
   }, []);
 
   // ── iOS: PanResponder ──────────────────────────────
-  const initTf = useRef<Tf>({ scale: 0.7, x: 20, y: 20 });
+  const initTf   = useRef<Tf>({ scale: 0.7, x: 20, y: 20 });
   const initDist = useRef<number | null>(null);
-  const initMid = useRef<Pos | null>(null);
+  const initMid  = useRef<Pos | null>(null);
   const touchDist = (ts: any[]) => { const [a, b] = ts; return Math.hypot(a.pageX - b.pageX, a.pageY - b.pageY); };
 
   const panResponder = useRef(PanResponder.create({
@@ -217,7 +200,7 @@ const TreeViewScreen: React.FC<Props> = ({ navigation, route }) => {
     setTree(prev => {
       if (!prev) return prev;
       const parent = prev.nodes[parentId];
-      const newId = generateId();
+      const newId  = generateId();
       const newNode: TreeNode = { id: newId, text: name, nodeType: 'unset', parentId, childIds: [], weight: 0 };
       const newSiblings = [...parent.childIds, newId];
       const updated = equalizeSiblings({ ...prev.nodes, [parentId]: { ...parent, childIds: newSiblings }, [newId]: newNode }, newSiblings);
@@ -268,54 +251,21 @@ const TreeViewScreen: React.FC<Props> = ({ navigation, route }) => {
   // ── ノードタップ → ActionSheet ─────────────────────
   const handleNodeTap = useCallback((nodeId: string) => {
     if (!tree) return;
-    const node = tree.nodes[nodeId];
+    const node   = tree.nodes[nodeId];
     const isRoot = nodeId === tree.rootId;
-
-    setSheetTitle(node.text ? `「${node.text.slice(0, 20)}」` : '（名前なし）');
+    setSheetTitle(node.text ? `「${node.text.slice(0, 24)}」` : '（名前なし）');
     setSheetActions([
-      {
-        label: '子ノードを追加',
-        onPress: () => {
-          closeSheet();
-          openPrompt({
-            title: '子ノードを追加', message: 'ノード名を入力してください', defaultValue: '',
-            onConfirm: (name) => { if (name.trim()) addChildToNode(nodeId, name.trim()); },
-          });
-        },
-      },
-      {
-        label: 'ノード名を編集',
-        onPress: () => {
-          closeSheet();
-          openPrompt({
-            title: 'ノード名を編集', defaultValue: node.text,
-            onConfirm: (name) => renameNode(nodeId, name),
-          });
-        },
-      },
-      {
-        label: 'コメントを編集',
-        onPress: () => {
-          closeSheet();
-          openPrompt({
-            title: 'コメントを編集', message: 'メモ・補足を入力してください', defaultValue: node.comment ?? '',
-            onConfirm: (text) => editComment(nodeId, text),
-          });
-        },
-      },
+      { label: '子ノードを追加', icon: '＋', onPress: () => { closeSheet(); openPrompt({ title: '子ノードを追加', message: 'ノード名を入力してください', defaultValue: '', onConfirm: (name) => { if (name.trim()) addChildToNode(nodeId, name.trim()); } }); } },
+      { label: 'ノード名を編集', icon: '✏', onPress: () => { closeSheet(); openPrompt({ title: 'ノード名を編集', defaultValue: node.text, onConfirm: (name) => renameNode(nodeId, name) }); } },
+      { label: 'コメントを編集', icon: '💬', onPress: () => { closeSheet(); openPrompt({ title: 'コメントを編集', message: 'メモ・補足を入力してください', defaultValue: node.comment ?? '', onConfirm: (text) => editComment(nodeId, text) }); } },
       ...(!isRoot ? [{
-        label: 'このノードを削除',
-        isDestructive: true,
+        label: 'このノードを削除', icon: '🗑', isDestructive: true,
         onPress: () => {
           closeSheet();
-          Alert.alert(
-            'ノードを削除',
-            `「${node.text || 'このノード'}」と全ての子ノードを削除しますか？`,
-            [
-              { text: 'キャンセル', style: 'cancel' },
-              { text: '削除', style: 'destructive', onPress: () => deleteNodeFromView(nodeId) },
-            ]
-          );
+          Alert.alert('ノードを削除', `「${node.text || 'このノード'}」と全ての子ノードを削除しますか？`, [
+            { text: 'キャンセル', style: 'cancel' },
+            { text: '削除', style: 'destructive', onPress: () => deleteNodeFromView(nodeId) },
+          ]);
         },
       }] : []),
     ]);
@@ -323,66 +273,100 @@ const TreeViewScreen: React.FC<Props> = ({ navigation, route }) => {
 
   if (!tree || !derived) {
     return (
-      <SafeAreaView style={styles.safe}>
-        <View style={styles.loading}><Text style={styles.loadingText}>読み込み中...</Text></View>
+      <SafeAreaView style={[styles.safe, { backgroundColor: theme.headerBg }]}>
+        <View style={[styles.loading, { backgroundColor: theme.bg }]}>
+          <Text style={[styles.loadingText, { color: theme.textMuted }]}>読み込み中...</Text>
+        </View>
       </SafeAreaView>
     );
   }
 
   const { positions, w: tw, h: th, conns, cpId, pathIds } = derived;
-  const hasPath = pathIds.size > 0;
-  const allNodes = Object.values(tree.nodes);
+  const hasPath    = pathIds.size > 0;
+  const allNodes   = Object.values(tree.nodes);
   const varCount   = allNodes.filter(n => n.nodeType === 'variable').length;
   const constCount = allNodes.filter(n => n.nodeType === 'constant').length;
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <StatusBar barStyle="light-content" backgroundColor="#185FA5" />
+    <SafeAreaView style={[styles.safe, { backgroundColor: theme.headerBg }]}>
+      <StatusBar barStyle="light-content" />
 
-      {/* ヘッダー */}
-      <View style={styles.header}>
-        <TouchableOpacity style={styles.backBtn} onPress={() => navigation.goBack()} hitSlop={{ top:8, bottom:8, left:8, right:8 }}>
-          <Text style={styles.backBtnText}>‹ 戻る</Text>
+      {/* ── ヘッダー ── */}
+      <View style={[styles.header, { backgroundColor: theme.headerBg }]}>
+        <TouchableOpacity
+          style={[styles.backBtn, { backgroundColor: 'rgba(255,255,255,0.1)' }]}
+          onPress={() => navigation.goBack()}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+        >
+          <Text style={styles.backBtnText}>‹</Text>
         </TouchableOpacity>
+
         <View style={styles.headerCenter}>
           <Text style={styles.headerTitle} numberOfLines={1}>{tree.title}</Text>
-          <Text style={styles.headerSub}>ロジックツリービュー</Text>
+          <Text style={[styles.headerSub, { color: 'rgba(255,255,255,0.5)' }]}>ロジックツリービュー</Text>
         </View>
-        <View style={{ width: 60 }} />
+
+        <View style={styles.headerRight}>
+          <TouchableOpacity style={[styles.iconBtn, { backgroundColor: 'rgba(255,255,255,0.1)' }]} onPress={toggle}>
+            <Text style={styles.iconBtnText}>{isDark ? '☀' : '🌙'}</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
-      {/* 統計バー */}
-      <View style={styles.statsBar}>
-        <Text style={styles.statText}><Text style={styles.statNum}>{allNodes.length}</Text> ノード</Text>
-        <View style={styles.statDiv} />
-        <View style={styles.statRow}><View style={[styles.statDot, { backgroundColor: '#F59E0B' }]} /><Text style={styles.statText}><Text style={styles.statNum}>{varCount}</Text> 変数</Text></View>
-        <View style={styles.statDiv} />
-        <View style={styles.statRow}><View style={[styles.statDot, { backgroundColor: '#60A5FA' }]} /><Text style={styles.statText}><Text style={styles.statNum}>{constCount}</Text> 定数</Text></View>
-        {cpId && (<><View style={styles.statDiv} /><Text style={styles.statPin} numberOfLines={1}>★ {tree.nodes[cpId]?.text?.slice(0, 12) || 'センターピン'}</Text></>)}
+      {/* ── 統計バー ── */}
+      <View style={[styles.statsBar, { backgroundColor: theme.statsBg }]}>
+        <View style={styles.statRow}>
+          <View style={[styles.statDot, { backgroundColor: theme.warning }]} />
+          <Text style={[styles.statText, { color: 'rgba(255,255,255,0.7)' }]}>変数 <Text style={[styles.statNum, { color: '#fff' }]}>{varCount}</Text></Text>
+        </View>
+        <View style={[styles.statDiv, { backgroundColor: 'rgba(255,255,255,0.15)' }]} />
+        <View style={styles.statRow}>
+          <View style={[styles.statDot, { backgroundColor: '#60A5FA' }]} />
+          <Text style={[styles.statText, { color: 'rgba(255,255,255,0.7)' }]}>定数 <Text style={[styles.statNum, { color: '#fff' }]}>{constCount}</Text></Text>
+        </View>
+        {cpId && (
+          <>
+            <View style={[styles.statDiv, { backgroundColor: 'rgba(255,255,255,0.15)' }]} />
+            <View style={[styles.pinChip, { backgroundColor: 'rgba(245,158,11,0.18)', borderColor: 'rgba(245,158,11,0.4)' }]}>
+              <Text style={[styles.pinChipText, { color: '#FBBF24' }]}>◆ {tree.nodes[cpId]?.text?.slice(0, 14) || 'センターピン'}</Text>
+            </View>
+          </>
+        )}
         <View style={{ flex: 1 }} />
-        <Text style={styles.statHint}>{Platform.OS === 'web' ? 'ホイール拡大・ドラッグ移動' : 'ピンチ拡大・スワイプ移動'}</Text>
+        <Text style={[styles.statHint, { color: 'rgba(255,255,255,0.35)' }]}>
+          {Platform.OS === 'web' ? 'ホイール：拡大 / ドラッグ：移動' : 'ピンチ：拡大 / スワイプ：移動'}
+        </Text>
       </View>
 
-      {/* キャンバス */}
-      <View ref={containerRef} style={styles.canvas} {...(Platform.OS !== 'web' ? panResponder.panHandlers : {})}>
+      {/* ── キャンバス ── */}
+      <View
+        ref={containerRef}
+        style={[styles.canvas, { backgroundColor: theme.canvasBg }]}
+        {...(Platform.OS !== 'web' ? panResponder.panHandlers : {})}
+      >
         {/* SVG 接続線 */}
         <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} pointerEvents="none">
           <G transform={`translate(${tf.x},${tf.y}) scale(${tf.scale})`}>
             {conns.map(({ from, to }) => {
               const fp = positions.get(from); const tp = positions.get(to);
               if (!fp || !tp) return null;
-              const x1 = fp.x + NODE_W, y1 = fp.y + NODE_H / 2;
-              const x2 = tp.x,          y2 = tp.y + NODE_H / 2;
+              const x1 = fp.x + NODE_W; const y1 = fp.y + NODE_H / 2;
+              const x2 = tp.x;          const y2 = tp.y + NODE_H / 2;
               const mx = (x1 + x2) / 2;
               const isPin  = to === cpId;
               const onPath = hasPath && pathIds.has(from) && pathIds.has(to);
+              const strokeColor = onPath
+                ? (isPin ? '#F59E0B' : isDark ? '#60A5FA' : '#3B82F6')
+                : (isDark ? '#334155' : '#CBD5E1');
               return (
                 <Path
                   key={`${from}-${to}`}
                   d={`M ${x1} ${y1} C ${mx} ${y1} ${mx} ${y2} ${x2} ${y2}`}
-                  stroke={onPath ? '#F59E0B' : '#CBD5E1'}
-                  strokeWidth={isPin ? 3.5 : onPath ? 2.5 : 1.8}
-                  fill="none" strokeLinecap="round"
+                  stroke={strokeColor}
+                  strokeWidth={isPin ? 3.5 : onPath ? 2.5 : 1.6}
+                  fill="none"
+                  strokeLinecap="round"
+                  strokeDasharray={onPath ? undefined : '0'}
                   opacity={hasPath && !onPath ? 0.7 : 1}
                 />
               );
@@ -392,52 +376,103 @@ const TreeViewScreen: React.FC<Props> = ({ navigation, route }) => {
 
         {/* ノードボックス */}
         {Array.from(positions.entries()).map(([nodeId, pos]) => {
-          const node = tree.nodes[nodeId]; if (!node) return null;
-          const w = node.weight ?? 0;
-          const isPin  = nodeId === cpId;
+          const node  = tree.nodes[nodeId]; if (!node) return null;
+          const w     = node.weight ?? 0;
+          const isPin = nodeId === cpId;
           const isRoot = nodeId === tree.rootId;
           const onPath = !hasPath || pathIds.has(nodeId);
-          const vs = nodeVisualScale(w);
-          const colors = nodeColors(node.nodeType, w);
+          const vs     = nodeVisualScale(w);
+          const colors = getNodeTypeColors(node.nodeType, w, isDark);
           const cx = (pos.x + NODE_W / 2) * tf.scale + tf.x;
           const cy = (pos.y + NODE_H / 2) * tf.scale + tf.y;
           const nw = NODE_W * tf.scale * vs;
           const nh = NODE_H * tf.scale * vs;
+
           return (
             <Pressable
               key={nodeId}
               onPress={() => handleNodeTap(nodeId)}
-              style={[styles.nodeBox, {
-                left: cx - nw / 2, top: cy - nh / 2, width: nw, height: nh,
-                backgroundColor: colors.bg,
-                borderColor: isPin ? '#F59E0B' : (isRoot ? '#185FA5' : colors.border),
-                borderWidth: (isPin ? 2.5 : isRoot ? 2 : 1.4) * tf.scale,
-                borderRadius: 10 * tf.scale,
-                shadowColor: isPin ? '#F59E0B' : (isRoot ? '#185FA5' : 'transparent'),
-                shadowOpacity: isPin ? 0.55 : (isRoot ? 0.2 : 0),
-                shadowRadius: isPin ? 10 * tf.scale : 4 * tf.scale,
-                shadowOffset: { width: 0, height: 0 },
-                elevation: isPin ? 8 : (isRoot ? 3 : 1),
-                opacity: onPath ? 1 : 0.75,
-              }]}
+              style={[
+                styles.nodeBox,
+                {
+                  left: cx - nw / 2, top: cy - nh / 2,
+                  width: nw, height: nh,
+                  backgroundColor: colors.bg,
+                  borderColor: isPin
+                    ? theme.warning
+                    : isRoot
+                    ? theme.primary
+                    : colors.border,
+                  borderWidth: (isPin ? 2.5 : isRoot ? 2 : 1.4) * Math.min(tf.scale, 1),
+                  borderRadius: 11 * tf.scale,
+                  shadowColor: isPin ? theme.warning : (isRoot ? theme.primary : 'transparent'),
+                  shadowOpacity: isPin ? 0.5 : isRoot ? 0.2 : 0,
+                  shadowRadius: isPin ? 12 * tf.scale : 5 * tf.scale,
+                  shadowOffset: { width: 0, height: 0 },
+                  elevation: isPin ? 8 : isRoot ? 3 : 1,
+                  opacity: onPath ? 1 : 0.72,
+                },
+              ]}
             >
-              <View style={[styles.nodeInner, { padding: 7 * tf.scale }]}>
-                {isPin && <Text style={[styles.pinLabel, { fontSize: clamp(9 * tf.scale, 6, 11) }]}>◆ センターピン</Text>}
+              {/* ピンバナー */}
+              {isPin && (
+                <View style={[
+                  styles.nodePinBanner,
+                  { backgroundColor: theme.warningBg, height: Math.max(12, 14 * tf.scale) },
+                ]}>
+                  <Text style={[styles.nodePinText, { fontSize: clamp(7 * tf.scale, 5, 10), color: theme.warning }]}>
+                    ◆ センターピン
+                  </Text>
+                </View>
+              )}
+
+              <View style={[styles.nodeInner, { padding: 6 * tf.scale }]}>
                 <View style={styles.nodeTopRow}>
-                  <View style={[styles.nodeBadge, { backgroundColor: colors.badge, paddingHorizontal: 5*tf.scale, paddingVertical: 1.5*tf.scale, borderRadius: 3*tf.scale }]}>
-                    <Text style={[styles.nodeBadgeText, { color: colors.badgeTx, fontSize: clamp(8*tf.scale, 5, 10) }]}>
+                  {/* 種別バッジ */}
+                  <View style={[
+                    styles.nodeBadge,
+                    {
+                      backgroundColor: colors.badge,
+                      paddingHorizontal: 5 * tf.scale,
+                      paddingVertical: 1.5 * tf.scale,
+                      borderRadius: 4 * tf.scale,
+                    },
+                  ]}>
+                    <Text style={[styles.nodeBadgeText, { color: colors.badgeTx, fontSize: clamp(7 * tf.scale, 5, 10) }]}>
                       {isRoot ? '問い' : TYPE_LABEL[node.nodeType]}
                     </Text>
                   </View>
-                  <Text style={[styles.nodeWeight, { fontSize: clamp(10*tf.scale, 7, 13), color: isPin ? '#D97706' : '#64748B' }]}>
-                    {Math.round(w)}%
-                  </Text>
+
+                  {/* 重要度 */}
+                  <View style={[styles.nodeWeightChip, { backgroundColor: isDark ? 'rgba(255,255,255,0.07)' : 'rgba(0,0,0,0.05)' }]}>
+                    <Text style={[styles.nodeWeightText, { fontSize: clamp(9 * tf.scale, 6, 12), color: isPin ? theme.warning : theme.textMuted }]}>
+                      {Math.round(w)}%
+                    </Text>
+                  </View>
                 </View>
-                <Text style={[styles.nodeText, { fontSize: clamp(11*tf.scale, 7, 14), color: isPin ? '#92400E' : '#1C2B3A', marginTop: 3*tf.scale }]} numberOfLines={2} ellipsizeMode="tail">
+
+                {/* ノード名 */}
+                <Text
+                  style={[
+                    styles.nodeText,
+                    {
+                      fontSize: clamp(11 * tf.scale, 7, 14),
+                      color: isPin ? theme.warningText : (isRoot ? theme.primary : theme.text),
+                      fontWeight: (isRoot || isPin) ? '700' : '500',
+                      marginTop: 3 * tf.scale,
+                    },
+                  ]}
+                  numberOfLines={2}
+                  ellipsizeMode="tail"
+                >
                   {node.text || '（空）'}
                 </Text>
+
+                {/* コメント */}
                 {node.comment ? (
-                  <Text style={[styles.nodeComment, { fontSize: clamp(8*tf.scale, 5, 9) }]} numberOfLines={1}>💬 {node.comment}</Text>
+                  <Text style={[styles.nodeComment, { fontSize: clamp(8 * tf.scale, 5, 9), color: theme.textMuted }]} numberOfLines={1}>
+                    💬 {node.comment}
+                  </Text>
                 ) : null}
               </View>
             </Pressable>
@@ -449,12 +484,12 @@ const TreeViewScreen: React.FC<Props> = ({ navigation, route }) => {
           const fp = positions.get(from); const tp = positions.get(to);
           if (!fp || !tp) return null;
           const childNode = tree.nodes[to]; if (!childNode) return null;
-          const x1 = fp.x + NODE_W, y1 = fp.y + NODE_H / 2;
-          const x2 = tp.x,          y2 = tp.y + NODE_H / 2;
+          const x1 = fp.x + NODE_W; const y1 = fp.y + NODE_H / 2;
+          const x2 = tp.x;          const y2 = tp.y + NODE_H / 2;
           const bx = ((x1 + x2) / 2) * tf.scale + tf.x;
           const by = ((y1 + y2) / 2) * tf.scale + tf.y;
           const hasEdgeComment = !!childNode.edgeComment;
-          const onPath = !hasPath || (pathIds.has(from) && pathIds.has(to));
+          const onPath     = !hasPath || (pathIds.has(from) && pathIds.has(to));
           const bubbleSize = Math.max(16, 22 * tf.scale);
           return (
             <Pressable
@@ -465,78 +500,118 @@ const TreeViewScreen: React.FC<Props> = ({ navigation, route }) => {
                 defaultValue: childNode.edgeComment ?? '',
                 onConfirm: (text) => editEdgeComment(to, text),
               })}
-              style={[styles.edgeBubble, {
-                left: bx - bubbleSize / 2, top: by - bubbleSize / 2,
-                width: bubbleSize, height: bubbleSize, borderRadius: bubbleSize / 2,
-                opacity: onPath ? (hasEdgeComment ? 1 : 0.35) : 0.15,
-                backgroundColor: hasEdgeComment ? '#FEF3C7' : '#F1F5F9',
-                borderColor: hasEdgeComment ? '#F59E0B' : '#CBD5E1',
-                borderWidth: hasEdgeComment ? 1.5 : 1,
-              }]}
+              style={[
+                styles.edgeBubble,
+                {
+                  left: bx - bubbleSize / 2, top: by - bubbleSize / 2,
+                  width: bubbleSize, height: bubbleSize, borderRadius: bubbleSize / 2,
+                  opacity: onPath ? (hasEdgeComment ? 1 : 0.4) : 0.18,
+                  backgroundColor: hasEdgeComment ? theme.warningBg : theme.surface,
+                  borderColor: hasEdgeComment ? theme.warning : theme.border,
+                  borderWidth: hasEdgeComment ? 1.5 : 1,
+                },
+              ]}
             >
-              <Text style={[styles.edgeBubbleIcon, { fontSize: clamp(10*tf.scale, 7, 13) }]}>
+              <Text style={[styles.edgeBubbleIcon, { fontSize: clamp(10 * tf.scale, 7, 13) }]}>
                 {hasEdgeComment ? '💬' : '＋'}
               </Text>
             </Pressable>
           );
         })}
+
+        {/* ズームコントロール（右下） */}
+        <View style={[styles.zoomCtrl, { backgroundColor: theme.surface, borderColor: theme.border, shadowColor: theme.shadow }]}>
+          <TouchableOpacity
+            style={[styles.zoomBtn, { borderBottomColor: theme.border }]}
+            onPress={() => setTf(p => { const ns = clamp(p.scale * 1.25, SCALE_MIN, SCALE_MAX); const r = ns/p.scale; const { width: sw, height: sh } = Dimensions.get('window'); const cx = sw/2; const cy = sh/2; return { scale: ns, x: cx - r*(cx-p.x), y: cy - r*(cy-p.y) }; })}
+          >
+            <Text style={[styles.zoomBtnText, { color: theme.text }]}>＋</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.zoomBtn}
+            onPress={() => setTf(p => { const ns = clamp(p.scale / 1.25, SCALE_MIN, SCALE_MAX); const r = ns/p.scale; const { width: sw, height: sh } = Dimensions.get('window'); const cx = sw/2; const cy = sh/2; return { scale: ns, x: cx - r*(cx-p.x), y: cy - r*(cy-p.y) }; })}
+          >
+            <Text style={[styles.zoomBtnText, { color: theme.text }]}>−</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
-      {/* 凡例 */}
-      <View style={styles.legend}>
-        {(['variable', 'constant', 'unset'] as NodeType[]).map(nt => (
-          <View key={nt} style={styles.legItem}>
-            <View style={[styles.legDot, { backgroundColor: THEME[nt].bdr1 }]} />
-            <Text style={styles.legText}>{TYPE_LABEL[nt]}</Text>
+      {/* ── 凡例バー ── */}
+      <View style={[styles.legend, { backgroundColor: theme.surface, borderTopColor: theme.border }]}>
+        {(['variable', 'constant', 'unset'] as NodeType[]).map(nt => {
+          const c = getNodeTypeColors(nt, 0, isDark);
+          return (
+            <View key={nt} style={styles.legItem}>
+              <View style={[styles.legDot, { backgroundColor: c.accent }]} />
+              <Text style={[styles.legText, { color: theme.textSecondary }]}>{TYPE_LABEL[nt]}</Text>
+            </View>
+          );
+        })}
+        <View style={styles.legItem}>
+          <Text style={[styles.legPin, { color: theme.warning }]}>◆</Text>
+          <Text style={[styles.legText, { color: theme.textSecondary }]}>センターピン</Text>
+        </View>
+        {cpId && (
+          <View style={styles.legItem}>
+            <Text style={[styles.legText, { color: theme.warning, fontWeight: '700' }]}>— ハイライトパス</Text>
           </View>
-        ))}
-        <View style={styles.legItem}><Text style={styles.legPin}>◆</Text><Text style={styles.legText}>センターピン</Text></View>
-        {cpId && <View style={styles.legItem}><Text style={[styles.legText, { color: '#F59E0B' }]}>— ハイライトパス</Text></View>}
-        <View style={styles.legItem}><Text style={styles.legHint}>ノードタップで操作</Text></View>
+        )}
+        <View style={{ flex: 1 }} />
+        <Text style={[styles.legHint, { color: theme.textMuted }]}>ノードタップで操作</Text>
       </View>
 
-      {/* ── ActionSheet モーダル（全プラットフォーム対応） ── */}
-      <Modal
-        visible={sheetActions !== null}
-        transparent
-        animationType="slide"
-        onRequestClose={closeSheet}
-      >
+      {/* ── ActionSheet モーダル ── */}
+      <Modal visible={sheetActions !== null} transparent animationType="slide" onRequestClose={closeSheet}>
         <Pressable style={styles.sheetOverlay} onPress={closeSheet}>
-          <View style={styles.sheetContainer} onStartShouldSetResponder={() => true}>
-            <View style={styles.sheetHandle} />
-            <Text style={styles.sheetTitle}>{sheetTitle}</Text>
-            <Text style={styles.sheetSubtitle}>操作を選択してください</Text>
+          <View style={[styles.sheetContainer, { backgroundColor: theme.surface }]} onStartShouldSetResponder={() => true}>
+            <View style={[styles.sheetHandle, { backgroundColor: theme.borderStrong }]} />
+            <Text style={[styles.sheetTitle, { color: theme.text }]}>{sheetTitle}</Text>
+            <Text style={[styles.sheetSubtitle, { color: theme.textMuted }]}>操作を選択してください</Text>
+
             {(sheetActions ?? []).map((action, i) => (
               <TouchableOpacity
                 key={i}
-                style={[styles.sheetAction, action.isDestructive && styles.sheetActionDestructive]}
+                style={[
+                  styles.sheetAction,
+                  { backgroundColor: theme.bg, borderColor: theme.border },
+                  action.isDestructive && { backgroundColor: theme.dangerBg, borderColor: theme.danger },
+                ]}
                 onPress={action.onPress}
-                activeOpacity={0.7}
+                activeOpacity={0.75}
               >
-                <Text style={[styles.sheetActionText, action.isDestructive && styles.sheetActionTextDestructive]}>
-                  {action.label}
-                </Text>
+                <View style={styles.sheetActionRow}>
+                  {action.icon && (
+                    <Text style={[styles.sheetActionIcon, action.isDestructive && { opacity: 1 }]}>{action.icon}</Text>
+                  )}
+                  <Text style={[
+                    styles.sheetActionText,
+                    { color: theme.text },
+                    action.isDestructive && { color: theme.danger },
+                  ]}>
+                    {action.label}
+                  </Text>
+                </View>
               </TouchableOpacity>
             ))}
-            <TouchableOpacity style={styles.sheetCancel} onPress={closeSheet} activeOpacity={0.7}>
-              <Text style={styles.sheetCancelText}>キャンセル</Text>
+
+            <TouchableOpacity
+              style={[styles.sheetCancel, { backgroundColor: theme.bg, borderColor: theme.border }]}
+              onPress={closeSheet}
+              activeOpacity={0.7}
+            >
+              <Text style={[styles.sheetCancelText, { color: theme.textSecondary }]}>キャンセル</Text>
             </TouchableOpacity>
           </View>
         </Pressable>
       </Modal>
 
-      {/* ── PromptModal（全プラットフォーム対応） ── */}
+      {/* PromptModal */}
       <PromptModal
         visible={promptCfg !== null}
         title={promptCfg?.title ?? ''}
         message={promptCfg?.message}
         defaultValue={promptCfg?.defaultValue ?? ''}
-        onConfirm={(value) => {
-          const cfg = promptCfg;
-          setPromptCfg(null);
-          cfg?.onConfirm(value);
-        }}
+        onConfirm={(value) => { const cfg = promptCfg; setPromptCfg(null); cfg?.onConfirm(value); }}
         onCancel={() => setPromptCfg(null)}
       />
     </SafeAreaView>
@@ -544,53 +619,104 @@ const TreeViewScreen: React.FC<Props> = ({ navigation, route }) => {
 };
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#185FA5' },
-  loading: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#EEF2F7' },
-  loadingText: { color: '#6B7B8D', fontSize: 15 },
-  header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14, paddingVertical: 10, backgroundColor: '#185FA5', gap: 8 },
-  backBtn: { paddingVertical: 4, minWidth: 60 },
-  backBtnText: { color: 'rgba(255,255,255,0.9)', fontSize: 16, fontWeight: '500' },
+  safe: { flex: 1 },
+  loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  loadingText: { fontSize: 15 },
+  // Header
+  header: {
+    flexDirection: 'row', alignItems: 'center',
+    paddingHorizontal: 12, paddingVertical: 10, gap: 8,
+  },
+  backBtn: {
+    width: 36, height: 36, borderRadius: 10,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  backBtnText: { color: '#fff', fontSize: 22, fontWeight: '300', marginTop: -1 },
   headerCenter: { flex: 1, alignItems: 'center' },
   headerTitle: { fontSize: 16, fontWeight: '700', color: '#fff', textAlign: 'center' },
-  headerSub: { fontSize: 10, color: 'rgba(255,255,255,0.55)', marginTop: 2 },
-  statsBar: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', backgroundColor: '#0F3F6E', paddingHorizontal: 14, paddingVertical: 7, gap: 8 },
-  statRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  headerSub: { fontSize: 10, marginTop: 2 },
+  headerRight: { width: 60, alignItems: 'flex-end' },
+  iconBtn: {
+    width: 34, height: 34, borderRadius: 9,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  iconBtnText: { color: 'rgba(255,255,255,0.9)', fontSize: 16 },
+  // Stats bar
+  statsBar: {
+    flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap',
+    paddingHorizontal: 14, paddingVertical: 8, gap: 10,
+  },
+  statRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   statDot: { width: 7, height: 7, borderRadius: 3.5 },
-  statText: { fontSize: 11, color: 'rgba(255,255,255,0.7)', fontWeight: '500' },
-  statNum: { color: '#fff', fontWeight: '700', fontSize: 13 },
-  statDiv: { width: 1, height: 14, backgroundColor: 'rgba(255,255,255,0.2)' },
-  statPin: { fontSize: 11, fontWeight: '700', color: '#F59E0B', flexShrink: 1, maxWidth: 120 },
-  statHint: { fontSize: 10, color: 'rgba(255,255,255,0.4)', fontStyle: 'italic' },
-  canvas: { flex: 1, backgroundColor: '#F0F4F8', overflow: 'hidden' },
+  statText: { fontSize: 12, fontWeight: '500' },
+  statNum: { fontWeight: '800', fontSize: 13 },
+  statDiv: { width: 1, height: 14 },
+  pinChip: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 8, borderWidth: 1 },
+  pinChipText: { fontSize: 11, fontWeight: '700' },
+  statHint: { fontSize: 10, fontStyle: 'italic' },
+  // Canvas
+  canvas: { flex: 1, overflow: 'hidden' },
+  // Node boxes
   nodeBox: { position: 'absolute', overflow: 'hidden' },
+  nodePinBanner: { alignItems: 'center', justifyContent: 'center' },
+  nodePinText: { fontWeight: '800' },
   nodeInner: { flex: 1 },
-  pinLabel: { fontWeight: '800', color: '#F59E0B', marginBottom: 2 },
   nodeTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   nodeBadge: {},
-  nodeBadgeText: { fontWeight: '700', letterSpacing: 0.3 },
-  nodeWeight: { fontWeight: '700' },
-  nodeText: { fontWeight: '500' },
-  nodeComment: { color: '#92400E', marginTop: 1, fontStyle: 'italic' },
+  nodeBadgeText: { fontWeight: '800', letterSpacing: 0.2 },
+  nodeWeightChip: { paddingHorizontal: 4, paddingVertical: 1, borderRadius: 4 },
+  nodeWeightText: { fontWeight: '700' },
+  nodeText: { lineHeight: 1.3 * 14 },
+  nodeComment: { marginTop: 2, fontStyle: 'italic' },
+  // Edge bubbles
   edgeBubble: { position: 'absolute', alignItems: 'center', justifyContent: 'center' },
   edgeBubbleIcon: {},
-  legend: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', backgroundColor: '#F0F4F8', paddingVertical: 7, paddingHorizontal: 12, gap: 14, borderTopWidth: 1, borderTopColor: '#E2E8F0', flexWrap: 'wrap' },
-  legItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  // Zoom controls
+  zoomCtrl: {
+    position: 'absolute', right: 16, bottom: 16,
+    borderRadius: 12, borderWidth: 1, overflow: 'hidden',
+    shadowOpacity: 0.1, shadowRadius: 8, shadowOffset: { width: 0, height: 4 },
+    elevation: 4,
+  },
+  zoomBtn: {
+    width: 40, height: 40, alignItems: 'center', justifyContent: 'center',
+    borderBottomWidth: 0,
+  },
+  zoomBtnText: { fontSize: 22, fontWeight: '300', lineHeight: 26 },
+  // Legend bar
+  legend: {
+    flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap',
+    paddingHorizontal: 14, paddingVertical: 8, gap: 12, borderTopWidth: 1,
+  },
+  legItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   legDot: { width: 8, height: 8, borderRadius: 4 },
-  legPin: { fontSize: 10, color: '#F59E0B' },
-  legText: { fontSize: 11, color: '#64748B', fontWeight: '500' },
-  legHint: { fontSize: 10, color: '#94A3B8', fontStyle: 'italic' },
+  legPin: { fontSize: 10 },
+  legText: { fontSize: 11, fontWeight: '500' },
+  legHint: { fontSize: 10, fontStyle: 'italic' },
   // ActionSheet
-  sheetOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
-  sheetContainer: { backgroundColor: '#fff', borderTopLeftRadius: 20, borderTopRightRadius: 20, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 36 },
-  sheetHandle: { width: 40, height: 4, borderRadius: 2, backgroundColor: '#D1D9E6', alignSelf: 'center', marginBottom: 14 },
-  sheetTitle: { fontSize: 15, fontWeight: '700', color: '#1C2B3A', textAlign: 'center', marginBottom: 2 },
-  sheetSubtitle: { fontSize: 12, color: '#8A9BB0', textAlign: 'center', marginBottom: 14 },
-  sheetAction: { paddingVertical: 14, borderRadius: 10, backgroundColor: '#F7F9FC', marginBottom: 8, paddingHorizontal: 16, borderWidth: 1, borderColor: '#E8EDF3' },
-  sheetActionDestructive: { backgroundColor: '#FFF5F5', borderColor: '#FECACA' },
-  sheetActionText: { fontSize: 15, fontWeight: '600', color: '#1C2B3A', textAlign: 'center' },
-  sheetActionTextDestructive: { color: '#DC2626' },
-  sheetCancel: { paddingVertical: 14, borderRadius: 10, backgroundColor: '#F1F5F9', marginTop: 4, paddingHorizontal: 16 },
-  sheetCancelText: { fontSize: 15, fontWeight: '600', color: '#6B7B8D', textAlign: 'center' },
+  sheetOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'flex-end' },
+  sheetContainer: {
+    borderTopLeftRadius: 22, borderTopRightRadius: 22,
+    paddingHorizontal: 16, paddingTop: 12, paddingBottom: 36,
+  },
+  sheetHandle: {
+    width: 42, height: 4, borderRadius: 2,
+    alignSelf: 'center', marginBottom: 16,
+  },
+  sheetTitle: { fontSize: 15, fontWeight: '700', textAlign: 'center', marginBottom: 3 },
+  sheetSubtitle: { fontSize: 12, textAlign: 'center', marginBottom: 14 },
+  sheetAction: {
+    paddingVertical: 13, borderRadius: 12, marginBottom: 8,
+    paddingHorizontal: 16, borderWidth: 1,
+  },
+  sheetActionRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  sheetActionIcon: { fontSize: 16, opacity: 0.7 },
+  sheetActionText: { fontSize: 15, fontWeight: '600' },
+  sheetCancel: {
+    paddingVertical: 13, borderRadius: 12,
+    marginTop: 4, paddingHorizontal: 16, borderWidth: 1,
+  },
+  sheetCancelText: { fontSize: 15, fontWeight: '600', textAlign: 'center' },
 });
 
 export default TreeViewScreen;

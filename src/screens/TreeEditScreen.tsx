@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View, Text, ScrollView, TouchableOpacity,
   StyleSheet, SafeAreaView, KeyboardAvoidingView,
-  Platform, Alert, TextInput, StatusBar,
+  Platform, Alert, TextInput, StatusBar, useWindowDimensions,
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -13,6 +13,7 @@ import {
   deleteNodeRecursive, equalizeSiblings, redistributeSiblings, initWeights, findCenterPin,
 } from '../storage/treeStorage';
 import NodeItem from '../components/NodeItem';
+import { useTheme } from '../context/ThemeContext';
 
 type Props = {
   navigation: NativeStackNavigationProp<RootStackParamList, 'TreeEdit'>;
@@ -40,12 +41,15 @@ const MAX_HISTORY = 20;
 
 const TreeEditScreen: React.FC<Props> = ({ navigation, route }) => {
   const { treeId } = route.params;
-  const [tree, setTree] = useState<Tree | null>(null);
+  const { theme, isDark, toggle } = useTheme();
+  const { width } = useWindowDimensions();
+  const isWide = width >= 900;
+
+  const [tree, setTree]           = useState<Tree | null>(null);
   const [newNodeId, setNewNodeId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState('');
+  const [titleDraft, setTitleDraft]     = useState('');
 
-  // treeRef は常に最新の tree を参照（mutation で使用）
   const treeRef = useRef<Tree | null>(null);
   useEffect(() => { treeRef.current = tree; }, [tree]);
 
@@ -90,16 +94,12 @@ const TreeEditScreen: React.FC<Props> = ({ navigation, route }) => {
   }, []);
 
   // ── データ読み込み ─────────────────────────────────────
-  // isLoadedRef: 初回読み込み済みフラグ。
-  // Web では PromptModal / ActionSheet の開閉でも useFocusEffect が発火するため、
-  // 実際に別画面から戻ったとき（cleanup → refocus）だけ再読み込みするよう制御する。
   const isLoadedRef = useRef(false);
 
   useFocusEffect(
     useCallback(() => {
-      if (isLoadedRef.current) return; // PromptModal 等による偽フォーカスを無視
+      if (isLoadedRef.current) return;
       isLoadedRef.current = true;
-
       getTree(treeId).then(loaded => {
         if (!loaded) return;
         const initialized = initWeights(loaded);
@@ -110,15 +110,11 @@ const TreeEditScreen: React.FC<Props> = ({ navigation, route }) => {
         setCanUndo(false);
         setCanRedo(false);
       });
-
-      // 別画面へ移動したときに isLoadedRef をリセット → 戻ったとき再読み込み
       return () => { isLoadedRef.current = false; };
     }, [treeId])
   );
 
-  // ── 自動保存（変更があるたびに storage を最新に保つ） ──
-  // useFocusEffect が再発火したとき storage が古くならないよう、
-  // tree 変更後 500ms で自動保存する。
+  // ── 自動保存 ──────────────────────────────────────────
   const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (!tree) return;
@@ -127,7 +123,6 @@ const TreeEditScreen: React.FC<Props> = ({ navigation, route }) => {
     return () => { if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current); };
   }, [tree]);
 
-  // ── 離脱時に即時保存 ────────────────────────────────────
   useEffect(() => {
     const unsub = navigation.addListener('beforeRemove', () => {
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
@@ -136,10 +131,7 @@ const TreeEditScreen: React.FC<Props> = ({ navigation, route }) => {
     return unsub;
   }, [navigation]);
 
-  // ── ノード操作（全て treeRef.current を直接参照してから setTree）──
-  // これにより setTree updater 内で副作用を起こさず、
-  // React Strict Mode の二重実行による重要度破壊を防ぐ。
-
+  // ── ノード操作 ────────────────────────────────────────
   const updateNode = useCallback((nodeId: string, changes: Partial<TreeNode>) => {
     const prev = treeRef.current;
     if (!prev) return;
@@ -149,14 +141,10 @@ const TreeEditScreen: React.FC<Props> = ({ navigation, route }) => {
       updatedAt: Date.now(),
     };
     setTree(newTree);
-
     const isTextLike = 'text' in changes || 'comment' in changes;
     if (isTextLike) {
       if (textDebounceRef.current) clearTimeout(textDebounceRef.current);
-      textDebounceRef.current = setTimeout(() => {
-        pushHistory(newTree);
-        textDebounceRef.current = null;
-      }, 800);
+      textDebounceRef.current = setTimeout(() => { pushHistory(newTree); textDebounceRef.current = null; }, 800);
     } else {
       if (textDebounceRef.current) { clearTimeout(textDebounceRef.current); textDebounceRef.current = null; }
       pushHistory(newTree);
@@ -223,12 +211,8 @@ const TreeEditScreen: React.FC<Props> = ({ navigation, route }) => {
       updatedAt: Date.now(),
     };
     setTree(newTree);
-    // 重要度変更は連続タップがあるため debounce
     if (textDebounceRef.current) clearTimeout(textDebounceRef.current);
-    textDebounceRef.current = setTimeout(() => {
-      pushHistory(newTree);
-      textDebounceRef.current = null;
-    }, 500);
+    textDebounceRef.current = setTimeout(() => { pushHistory(newTree); textDebounceRef.current = null; }, 500);
   }, [pushHistory]);
 
   const commitTitle = () => {
@@ -248,7 +232,10 @@ const TreeEditScreen: React.FC<Props> = ({ navigation, route }) => {
   };
 
   const handleSave = async () => {
-    if (treeRef.current) { await saveTree(treeRef.current); Alert.alert('保存完了', 'ツリーを保存しました'); }
+    if (treeRef.current) {
+      await saveTree(treeRef.current);
+      Alert.alert('保存完了', 'ツリーを保存しました');
+    }
   };
 
   const handleViewTree = async () => {
@@ -258,37 +245,39 @@ const TreeEditScreen: React.FC<Props> = ({ navigation, route }) => {
 
   if (!tree) {
     return (
-      <SafeAreaView style={styles.safe}>
-        <View style={styles.loading}><Text style={styles.loadingText}>読み込み中...</Text></View>
+      <SafeAreaView style={[styles.safe, { backgroundColor: theme.headerBg }]}>
+        <View style={[styles.loading, { backgroundColor: theme.bg }]}>
+          <Text style={[styles.loadingText, { color: theme.textMuted }]}>読み込み中...</Text>
+        </View>
       </SafeAreaView>
     );
   }
 
-  const flatNodes = flattenTree(tree.nodes, tree.rootId, 0);
-  const allNodes  = Object.values(tree.nodes);
-  const varCount   = allNodes.filter(n => n.nodeType === 'variable').length;
-  const constCount = allNodes.filter(n => n.nodeType === 'constant').length;
-  const unsetCount = allNodes.filter(n => n.nodeType === 'unset').length;
-  const centerPinId = findCenterPin(tree.nodes, tree.rootId);
+  const flatNodes    = flattenTree(tree.nodes, tree.rootId, 0);
+  const allNodes     = Object.values(tree.nodes);
+  const varCount     = allNodes.filter(n => n.nodeType === 'variable').length;
+  const constCount   = allNodes.filter(n => n.nodeType === 'constant').length;
+  const unsetCount   = allNodes.filter(n => n.nodeType === 'unset').length;
+  const centerPinId  = findCenterPin(tree.nodes, tree.rootId);
 
   return (
-    <SafeAreaView style={styles.safe}>
-      <StatusBar barStyle="light-content" backgroundColor="#185FA5" />
+    <SafeAreaView style={[styles.safe, { backgroundColor: theme.headerBg }]}>
+      <StatusBar barStyle="light-content" />
 
-      {/* ヘッダー */}
-      <View style={styles.header}>
+      {/* ── ヘッダー ── */}
+      <View style={[styles.header, { backgroundColor: theme.headerBg }]}>
         <TouchableOpacity
-          style={styles.backBtn}
+          style={[styles.backBtn, { backgroundColor: 'rgba(255,255,255,0.1)' }]}
           onPress={() => navigation.goBack()}
           hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
         >
-          <Text style={styles.backBtnText}>‹ 戻る</Text>
+          <Text style={styles.backBtnText}>‹</Text>
         </TouchableOpacity>
 
         <View style={styles.headerCenter}>
           {editingTitle ? (
             <TextInput
-              style={styles.titleInput}
+              style={[styles.titleInput, { color: theme.primaryText, borderBottomColor: 'rgba(255,255,255,0.5)' }]}
               value={titleDraft}
               onChangeText={setTitleDraft}
               onBlur={commitTitle}
@@ -297,191 +286,261 @@ const TreeEditScreen: React.FC<Props> = ({ navigation, route }) => {
               returnKeyType="done"
             />
           ) : (
-            <TouchableOpacity onPress={() => setEditingTitle(true)}>
+            <TouchableOpacity onPress={() => setEditingTitle(true)} hitSlop={{ top: 4, bottom: 4 }}>
               <Text style={styles.headerTitle} numberOfLines={1}>{tree.title}</Text>
-              <Text style={styles.headerEditHint}>タップして編集</Text>
+              <Text style={[styles.headerEditHint, { color: 'rgba(255,255,255,0.45)' }]}>タップして編集</Text>
             </TouchableOpacity>
           )}
         </View>
 
-        <View style={styles.headerBtns}>
+        <View style={styles.headerActions}>
+          {/* Undo/Redo */}
           <TouchableOpacity
-            style={[styles.undoBtn, !canUndo && styles.undoBtnOff]}
+            style={[styles.iconBtn, !canUndo && styles.iconBtnOff]}
             onPress={handleUndo}
             disabled={!canUndo}
-            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
           >
-            <Text style={[styles.undoBtnText, !canUndo && styles.undoBtnTextOff]}>↩</Text>
+            <Text style={[styles.iconBtnText, !canUndo && { color: 'rgba(255,255,255,0.25)' }]}>↩</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.undoBtn, !canRedo && styles.undoBtnOff]}
+            style={[styles.iconBtn, !canRedo && styles.iconBtnOff]}
             onPress={handleRedo}
             disabled={!canRedo}
-            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
           >
-            <Text style={[styles.undoBtnText, !canRedo && styles.undoBtnTextOff]}>↪</Text>
+            <Text style={[styles.iconBtnText, !canRedo && { color: 'rgba(255,255,255,0.25)' }]}>↪</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.viewBtn} onPress={handleViewTree}>
-            <Text style={styles.viewBtnText}>ビュー</Text>
+
+          {/* テーマトグル */}
+          <TouchableOpacity style={styles.iconBtn} onPress={toggle}>
+            <Text style={styles.iconBtnText}>{isDark ? '☀' : '🌙'}</Text>
           </TouchableOpacity>
-          <TouchableOpacity style={styles.saveBtn} onPress={handleSave}>
-            <Text style={styles.saveBtnText}>保存</Text>
+
+          {/* ビュー・保存 */}
+          <TouchableOpacity
+            style={[styles.headerBtn, { backgroundColor: 'rgba(255,255,255,0.14)', borderColor: 'rgba(255,255,255,0.3)' }]}
+            onPress={handleViewTree}
+          >
+            <Text style={styles.headerBtnText}>ビュー</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.headerBtn, { backgroundColor: 'rgba(255,255,255,0.22)', borderColor: 'rgba(255,255,255,0.45)' }]}
+            onPress={handleSave}
+          >
+            <Text style={[styles.headerBtnText, { fontWeight: '700' }]}>保存</Text>
           </TouchableOpacity>
         </View>
       </View>
 
-      {/* 統計バー */}
-      <View style={styles.statsBar}>
-        <View style={styles.statItem}>
-          <View style={[styles.statDot, { backgroundColor: '#F59E0B' }]} />
-          <Text style={styles.statLabel}>変数</Text>
-          <Text style={styles.statCount}>{varCount}</Text>
-        </View>
-        <View style={styles.statDivider} />
-        <View style={styles.statItem}>
-          <View style={[styles.statDot, { backgroundColor: '#60A5FA' }]} />
-          <Text style={styles.statLabel}>定数</Text>
-          <Text style={styles.statCount}>{constCount}</Text>
-        </View>
-        <View style={styles.statDivider} />
-        <View style={styles.statItem}>
-          <View style={[styles.statDot, { backgroundColor: '#9CA3AF' }]} />
-          <Text style={styles.statLabel}>未分類</Text>
-          <Text style={styles.statCount}>{unsetCount}</Text>
-        </View>
+      {/* ── 統計バー ── */}
+      <View style={[styles.statsBar, { backgroundColor: theme.statsBg }]}>
+        {[
+          { color: '#F59E0B', label: '変数', count: varCount },
+          { color: '#3B82F6', label: '定数', count: constCount },
+          { color: '#94A3B8', label: '未分類', count: unsetCount },
+        ].map((item, i) => (
+          <React.Fragment key={item.label}>
+            {i > 0 && <View style={[styles.statDiv, { backgroundColor: 'rgba(255,255,255,0.15)' }]} />}
+            <View style={styles.statItem}>
+              <View style={[styles.statDot, { backgroundColor: item.color }]} />
+              <Text style={[styles.statLabel, { color: 'rgba(255,255,255,0.65)' }]}>{item.label}</Text>
+              <Text style={[styles.statCount, { color: '#fff' }]}>{item.count}</Text>
+            </View>
+          </React.Fragment>
+        ))}
         {centerPinId && (
           <>
-            <View style={styles.statDivider} />
-            <Text style={styles.statPin} numberOfLines={1}>
-              ★ {tree.nodes[centerPinId]?.text?.slice(0, 12) || 'センターピン'}
-            </Text>
+            <View style={[styles.statDiv, { backgroundColor: 'rgba(255,255,255,0.15)' }]} />
+            <View style={[styles.pinChip, { backgroundColor: 'rgba(245,158,11,0.15)', borderColor: 'rgba(245,158,11,0.4)' }]}>
+              <Text style={[styles.pinChipText, { color: '#FBBF24' }]}>
+                ◆ {tree.nodes[centerPinId]?.text?.slice(0, 14) || 'センターピン'}
+              </Text>
+            </View>
           </>
         )}
       </View>
 
-      {/* ノード一覧 */}
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      >
-        <ScrollView
-          style={styles.scroll}
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          {flatNodes.map(({ node, depth }) => (
-            <NodeItem
-              key={node.id}
-              node={node}
-              depth={depth}
-              isRoot={node.id === tree.rootId}
-              isCenterPin={node.id === centerPinId}
-              autoFocus={node.id === newNodeId}
-              onTextChange={text => updateNode(node.id, { text })}
-              onAddChild={() => addChild(node.id)}
-              onDelete={() => deleteNode(node.id)}
-              onCycleType={() => cycleType(node.id)}
-              onWeightChange={w => setWeight(node.id, w)}
-              onCommentChange={comment => updateNode(node.id, { comment })}
-            />
-          ))}
+      {/* ── メインエリア（ワイド画面でサイドバーレイアウト） ── */}
+      <View style={[styles.mainArea, { backgroundColor: theme.bg, flexDirection: isWide ? 'row' : 'column' }]}>
 
-          {/* 凡例 */}
-          <View style={styles.legend}>
-            <Text style={styles.legendTitle}>凡例</Text>
+        {/* ノード一覧 */}
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={[styles.scrollContent, { paddingRight: isWide ? 8 : 14 }]}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
+            {flatNodes.map(({ node, depth }) => (
+              <NodeItem
+                key={node.id}
+                node={node}
+                depth={depth}
+                isRoot={node.id === tree.rootId}
+                isCenterPin={node.id === centerPinId}
+                autoFocus={node.id === newNodeId}
+                onTextChange={text => updateNode(node.id, { text })}
+                onAddChild={() => addChild(node.id)}
+                onDelete={() => deleteNode(node.id)}
+                onCycleType={() => cycleType(node.id)}
+                onWeightChange={w => setWeight(node.id, w)}
+                onCommentChange={comment => updateNode(node.id, { comment })}
+              />
+            ))}
+            <View style={{ height: 60 }} />
+          </ScrollView>
+        </KeyboardAvoidingView>
+
+        {/* サイドバー（ワイド画面のみ） */}
+        {isWide && (
+          <View style={[styles.sidebar, { backgroundColor: theme.surface, borderLeftColor: theme.border }]}>
+            {/* 凡例 */}
+            <Text style={[styles.sidebarTitle, { color: theme.textMuted }]}>凡例</Text>
             {[
-              { bg: '#FEF3C7', tx: '#D97706', label: '変数', desc: '変えられる要因' },
-              { bg: '#DBEAFE', tx: '#1D4ED8', label: '定数', desc: '固定された制約' },
-              { bg: '#E4E4E7', tx: '#52525B', label: '未分類', desc: '種別未設定' },
+              { bg: '#FFFBEB', tx: '#92400E', label: '変数', desc: '変えられる要因' },
+              { bg: '#EFF6FF', tx: '#1D4ED8', label: '定数', desc: '固定された制約' },
+              { bg: theme.bg, tx: theme.textSecondary, label: '未分類', desc: '種別未設定' },
             ].map(item => (
-              <View key={item.label} style={styles.legendRow}>
+              <View key={item.label} style={[styles.legendRow, { borderBottomColor: theme.border }]}>
                 <View style={[styles.legendBadge, { backgroundColor: item.bg }]}>
                   <Text style={[styles.legendBadgeText, { color: item.tx }]}>{item.label}</Text>
                 </View>
-                <Text style={styles.legendDesc}>{item.desc}</Text>
+                <Text style={[styles.legendDesc, { color: theme.textSecondary }]}>{item.desc}</Text>
               </View>
             ))}
-            <View style={styles.legendRow}>
-              <Text style={styles.legendPin}>★</Text>
-              <Text style={styles.legendDesc}>センターピン（最重要変数ノード）</Text>
+            <View style={[styles.legendRow, { borderBottomColor: theme.border }]}>
+              <Text style={[styles.legendPin, { color: theme.warning }]}>◆</Text>
+              <Text style={[styles.legendDesc, { color: theme.textSecondary }]}>センターピン（最重要変数）</Text>
             </View>
-            <Text style={styles.legendNote}>
+
+            {/* 統計サマリー */}
+            <Text style={[styles.sidebarTitle, { color: theme.textMuted, marginTop: 20 }]}>統計</Text>
+            <View style={[styles.summaryCard, { backgroundColor: theme.bg, borderColor: theme.border }]}>
+              {[
+                { label: 'ノード数', value: allNodes.length },
+                { label: '変数ノード', value: varCount },
+                { label: '定数ノード', value: constCount },
+                { label: '深さ', value: Math.max(...flatNodes.map(f => f.depth)) + 1 },
+              ].map(item => (
+                <View key={item.label} style={[styles.summaryRow, { borderBottomColor: theme.border }]}>
+                  <Text style={[styles.summaryLabel, { color: theme.textSecondary }]}>{item.label}</Text>
+                  <Text style={[styles.summaryValue, { color: theme.text }]}>{item.value}</Text>
+                </View>
+              ))}
+            </View>
+
+            <Text style={[styles.sidebarNote, { color: theme.textMuted }]}>
               ※ 重要度は兄弟ノード間で合計100%になるよう自動分配されます
             </Text>
           </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+        )}
+      </View>
+
+      {/* モバイル用凡例（ナロー画面のみ） */}
+      {!isWide && (
+        <View style={[styles.legendBar, { backgroundColor: theme.surface, borderTopColor: theme.border }]}>
+          {[
+            { bg: '#FFFBEB', tx: '#92400E', label: '変数' },
+            { bg: '#EFF6FF', tx: '#1D4ED8', label: '定数' },
+            { bg: theme.bg, tx: theme.textSecondary, label: '未分類' },
+          ].map(item => (
+            <View key={item.label} style={[styles.legendBadge, { backgroundColor: item.bg }]}>
+              <Text style={[styles.legendBadgeText, { color: item.tx }]}>{item.label}</Text>
+            </View>
+          ))}
+          <Text style={[styles.legendNote, { color: theme.textMuted }]}>バッジタップで種別変更</Text>
+        </View>
+      )}
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#185FA5' },
-  loading: { flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#EEF2F7' },
-  loadingText: { color: '#6B7B8D', fontSize: 15 },
+  safe: { flex: 1 },
+  loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  loadingText: { fontSize: 15 },
+  // Header
   header: {
     flexDirection: 'row', alignItems: 'center',
-    paddingHorizontal: 10, paddingVertical: 8,
-    backgroundColor: '#185FA5', gap: 6,
+    paddingHorizontal: 12, paddingVertical: 9, gap: 8,
   },
-  backBtn: { paddingVertical: 4 },
-  backBtnText: { color: 'rgba(255,255,255,0.9)', fontSize: 16, fontWeight: '500' },
+  backBtn: {
+    width: 34, height: 34, borderRadius: 10,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  backBtnText: { color: '#fff', fontSize: 22, fontWeight: '300', marginTop: -1 },
   headerCenter: { flex: 1, alignItems: 'center' },
   headerTitle: { fontSize: 15, fontWeight: '700', color: '#fff', textAlign: 'center' },
-  headerEditHint: { fontSize: 10, color: 'rgba(255,255,255,0.5)', textAlign: 'center', marginTop: 1 },
+  headerEditHint: { fontSize: 10, textAlign: 'center', marginTop: 1 },
   titleInput: {
-    fontSize: 15, fontWeight: '700', color: '#fff', textAlign: 'center',
-    borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.6)',
-    minWidth: 100, paddingVertical: 2,
+    fontSize: 15, fontWeight: '700', textAlign: 'center',
+    borderBottomWidth: 1, minWidth: 100, paddingVertical: 2,
   },
-  headerBtns: { flexDirection: 'row', gap: 5, alignItems: 'center' },
-  undoBtn: {
-    width: 30, height: 30, borderRadius: 15,
-    backgroundColor: 'rgba(255,255,255,0.18)',
+  headerActions: { flexDirection: 'row', gap: 5, alignItems: 'center' },
+  iconBtn: {
+    width: 32, height: 32, borderRadius: 9,
+    backgroundColor: 'rgba(255,255,255,0.12)',
     alignItems: 'center', justifyContent: 'center',
-    borderWidth: 1, borderColor: 'rgba(255,255,255,0.3)',
   },
-  undoBtnOff: { backgroundColor: 'rgba(255,255,255,0.07)', borderColor: 'rgba(255,255,255,0.12)' },
-  undoBtnText: { color: '#fff', fontSize: 15, fontWeight: '700' },
-  undoBtnTextOff: { color: 'rgba(255,255,255,0.3)' },
-  viewBtn: {
-    backgroundColor: 'rgba(255,255,255,0.15)',
-    paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6,
-    borderWidth: 1, borderColor: 'rgba(255,255,255,0.35)',
+  iconBtnOff: { backgroundColor: 'rgba(255,255,255,0.05)' },
+  iconBtnText: { color: 'rgba(255,255,255,0.9)', fontSize: 15, fontWeight: '700' },
+  headerBtn: {
+    paddingHorizontal: 11, paddingVertical: 6,
+    borderRadius: 8, borderWidth: 1,
   },
-  viewBtnText: { color: '#fff', fontSize: 12, fontWeight: '600' },
-  saveBtn: {
-    backgroundColor: 'rgba(255,255,255,0.2)',
-    paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6,
-    borderWidth: 1, borderColor: 'rgba(255,255,255,0.4)',
-  },
-  saveBtnText: { color: '#fff', fontSize: 12, fontWeight: '600' },
+  headerBtnText: { color: '#fff', fontSize: 12, fontWeight: '600' },
+  // Stats bar
   statsBar: {
     flexDirection: 'row', alignItems: 'center',
-    backgroundColor: '#0F3F6E',
-    paddingHorizontal: 14, paddingVertical: 8, gap: 8, flexWrap: 'wrap',
+    paddingHorizontal: 14, paddingVertical: 7, gap: 10, flexWrap: 'wrap',
   },
-  statItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  statItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   statDot: { width: 7, height: 7, borderRadius: 3.5 },
-  statLabel: { fontSize: 11, color: 'rgba(255,255,255,0.7)', fontWeight: '500' },
-  statCount: { fontSize: 13, color: '#fff', fontWeight: '700', minWidth: 16, textAlign: 'center' },
-  statDivider: { width: 1, height: 14, backgroundColor: 'rgba(255,255,255,0.2)' },
-  statPin: { fontSize: 11, fontWeight: '700', color: '#F59E0B', flexShrink: 1 },
-  scroll: { flex: 1, backgroundColor: '#EEF2F7' },
-  scrollContent: { padding: 14, paddingBottom: 80 },
-  legend: {
-    marginTop: 24, backgroundColor: '#fff',
-    borderRadius: 10, padding: 14, gap: 8,
-    borderWidth: 1, borderColor: '#D1D9E6',
+  statLabel: { fontSize: 11, fontWeight: '500' },
+  statCount: { fontSize: 13, fontWeight: '700', minWidth: 16, textAlign: 'center' },
+  statDiv: { width: 1, height: 14 },
+  pinChip: {
+    paddingHorizontal: 9, paddingVertical: 3, borderRadius: 8, borderWidth: 1,
   },
-  legendTitle: { fontSize: 11, fontWeight: '700', color: '#8A9BB0', letterSpacing: 0.8, marginBottom: 4 },
-  legendRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  legendBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 4 },
+  pinChipText: { fontSize: 11, fontWeight: '700' },
+  // Main area
+  mainArea: { flex: 1 },
+  scrollContent: { padding: 14, paddingBottom: 60 },
+  // Sidebar (desktop)
+  sidebar: {
+    width: 220, borderLeftWidth: 1,
+    paddingHorizontal: 16, paddingVertical: 16,
+  },
+  sidebarTitle: {
+    fontSize: 10, fontWeight: '800', letterSpacing: 1,
+    textTransform: 'uppercase', marginBottom: 10,
+  },
+  legendRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 10,
+    paddingVertical: 8, borderBottomWidth: 1,
+  },
+  legendBadge: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
   legendBadgeText: { fontSize: 11, fontWeight: '700' },
-  legendPin: { fontSize: 14, color: '#F59E0B', fontWeight: '700', width: 28, textAlign: 'center' },
-  legendDesc: { fontSize: 12, color: '#6B7B8D' },
-  legendNote: { fontSize: 10, color: '#A0ADB8', fontStyle: 'italic', marginTop: 4 },
+  legendPin: { fontSize: 14, fontWeight: '700', width: 28, textAlign: 'center' },
+  legendDesc: { fontSize: 12, flex: 1 },
+  summaryCard: {
+    borderRadius: 10, borderWidth: 1, overflow: 'hidden',
+  },
+  summaryRow: {
+    flexDirection: 'row', justifyContent: 'space-between',
+    paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: 1,
+  },
+  summaryLabel: { fontSize: 12 },
+  summaryValue: { fontSize: 13, fontWeight: '700' },
+  sidebarNote: { fontSize: 10, fontStyle: 'italic', marginTop: 14, lineHeight: 16 },
+  // Legend bar (mobile bottom)
+  legendBar: {
+    flexDirection: 'row', alignItems: 'center',
+    paddingHorizontal: 12, paddingVertical: 8, gap: 8, borderTopWidth: 1, flexWrap: 'wrap',
+  },
+  legendNote: { fontSize: 10, fontStyle: 'italic', flex: 1, textAlign: 'right' },
 });
 
 export default TreeEditScreen;
